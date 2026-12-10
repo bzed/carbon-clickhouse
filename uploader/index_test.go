@@ -704,6 +704,121 @@ func TestIndexParseName_Overflow(t *testing.T) {
 	assert.Equal(t, errBufOverflow, err)
 }
 
+// TestIndexParseNameBounds checks the parseName size guard against the rows it
+// actually writes: the tree and reverse-tree rows, the two daily rows unless the
+// daily index is disabled, and one row per ancestor level, each with its varint
+// length prefix. A guard that counted too few copies let a 131060..262133-byte
+// name truncate inside WriteBytes and panic on the WriteUint32 that follows, so
+// such a name must be rejected with errBufOverflow and a name that fits must
+// still be written in full.
+func TestIndexParseNameBounds(t *testing.T) {
+	base := &Base{
+		queue:   make(chan string, 1024),
+		inQueue: make(map[string]bool),
+		logger:  zapwriter.Logger("upload"),
+		config:  &Config{TableName: "test"},
+	}
+	u := NewIndex(base)
+
+	treeDate := uint16(DefaultTreeDate)
+	days := uint16(10)
+	version := uint32(time.Now().Unix())
+
+	// parse runs parseName on a fresh record buffer, mirroring the reverse-name
+	// handling of parseFile.
+	parse := func(t *testing.T, name []byte, disableDailyIndex bool) (*indexBuffers, error) {
+		t.Helper()
+
+		indexBuf := getIndexBuffer()
+		t.Cleanup(func() { releaseIndexBuffer(indexBuf) })
+
+		if len(name) > len(indexBuf.reverseName) {
+			indexBuf.reverseName = make([]byte, len(name)*2)
+		}
+		reverseName := indexBuf.reverseName[:len(name)]
+		RowBinary.ReverseBytesTo(reverseName, name)
+
+		return indexBuf, u.parseName(name, reverseName, treeDate, days, version, disableDailyIndex, indexBuf)
+	}
+
+	t.Run("valid name", func(t *testing.T) {
+		for _, disableDailyIndex := range []bool{false, true} {
+			name := "carbon.agents.metric"
+			revName := string(RowBinary.ReverseBytes([]byte(name)))
+
+			indexBuf, err := parse(t, []byte(name), disableDailyIndex)
+			if err != nil {
+				t.Fatalf("parseName() got error: %v", err)
+			}
+
+			want := []indexRecord{
+				{date: treeDate, level: TreeLevelOffset + 3, name: name},
+				{date: treeDate, level: TreeLevelOffset + 2, name: "carbon.agents."},
+				{date: treeDate, level: TreeLevelOffset + 1, name: "carbon."},
+				{date: treeDate, level: ReverseTreeLevelOffset + 3, name: revName},
+			}
+			if !disableDailyIndex {
+				want = append(want,
+					indexRecord{date: days, level: 3, name: name},
+					indexRecord{date: days, level: ReverseLevelOffset + 3, name: revName},
+				)
+			}
+			verifyIndexRecords(t, want, readIndexRecords(t, bytes.NewReader(indexBuf.wb.Bytes())), version, version)
+		}
+	})
+
+	t.Run("dotless 600000 bytes overflow", func(t *testing.T) {
+		name := bytes.Repeat([]byte{'a'}, 600000)
+
+		// four copies alone need 2400052 bytes, two still 1200026
+		for _, disableDailyIndex := range []bool{false, true} {
+			indexBuf, err := parse(t, name, disableDailyIndex)
+			assert.Equal(t, errBufOverflow, err)
+			assert.Equal(t, 0, indexBuf.wb.Used)
+		}
+	})
+
+	t.Run("name in the four-copy window overflows", func(t *testing.T) {
+		// two copies of a 131100-byte name fit the buffer, four need 524452
+		name := bytes.Repeat([]byte{'a'}, 131100)
+
+		if _, err := parse(t, name, false); err != errBufOverflow {
+			t.Fatalf("parseName() got %v, want %v for a name whose four copies exceed the buffer", err, errBufOverflow)
+		}
+
+		// with the daily index disabled only two copies are written, so the
+		// same name still fits and must be written in full
+		indexBuf, err := parse(t, name, true)
+		if err != nil {
+			t.Fatalf("parseName() with the daily index disabled got error: %v", err)
+		}
+		if want := 2 * (10 + 3 + len(name)); indexBuf.wb.Used != want {
+			t.Errorf("parseName() wrote %d bytes, want %d", indexBuf.wb.Used, want)
+		}
+		if !bytes.Contains(indexBuf.wb.Bytes(), name) {
+			t.Errorf("parseName() did not write the name into the record")
+		}
+	})
+
+	t.Run("many ancestor rows overflow", func(t *testing.T) {
+		var sb strings.Builder
+		for i := 0; i < 20000; i++ {
+			if i > 0 {
+				sb.WriteByte('.')
+			}
+			sb.WriteString("aaaa")
+		}
+		name := []byte(sb.String())
+
+		for _, disableDailyIndex := range []bool{false, true} {
+			// one row per ancestor level cannot fit the buffer
+			indexBuf, err := parse(t, name, disableDailyIndex)
+			assert.Equal(t, errBufOverflow, err)
+			assert.Equal(t, 0, indexBuf.wb.Used)
+		}
+	})
+}
+
 func readIndexRecords(t *testing.T, b io.Reader) []indexRecord {
 	t.Helper()
 
