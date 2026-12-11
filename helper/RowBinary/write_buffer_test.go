@@ -103,4 +103,24 @@ func TestWriteBufferBoundsChecked(t *testing.T) {
 			t.Errorf("WriteGraphitePointChecked() changed Used to %d, want 0", wb.Used)
 		}
 	})
+
+	t.Run("refuses a record in the short tail", func(t *testing.T) {
+		wb := GetWriteBuffer()
+		defer wb.Release()
+
+		// a 1-byte name writes 1+1+8+4+2+4 = 20 bytes, but the reserve is
+		// len+23, so 10 bytes free must refuse before writing any of them
+		fillToFree(wb, 10)
+		used := wb.Used
+
+		if wb.WriteGraphitePointChecked([]byte("x"), 1.5, ts, ts) {
+			t.Fatalf("WriteGraphitePointChecked() got true, want false for a record needing 20 bytes with 10 free")
+		}
+		if wb.Used != used {
+			t.Errorf("WriteGraphitePointChecked() changed Used to %d, want %d", wb.Used, used)
+		}
+		if wb.Used > WriteBufferSize {
+			t.Errorf("WriteGraphitePointChecked() left Used at %d, past len(Body) = %d", wb.Used, WriteBufferSize)
+		}
+	})
 }

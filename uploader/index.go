@@ -3,6 +3,7 @@ package uploader
 import (
 	"bytes"
 	"io"
+	"math/bits"
 	"sync"
 	"time"
 
@@ -30,12 +31,7 @@ const indexRowSize = RowBinary.SIZE_INT16 + RowBinary.SIZE_INT32 + RowBinary.SIZ
 
 // uvarintLen returns the number of bytes binary.PutUvarint uses for v.
 func uvarintLen(v uint64) int {
-	n := 1
-	for v >= 0x80 {
-		v >>= 7
-		n++
-	}
-	return n
+	return (bits.Len64(v|1) + 6) / 7
 }
 
 func NewIndex(base *Base) *Index {
@@ -64,11 +60,12 @@ func (u *Index) parseName(name, reverseName []byte, treeDate, days uint16, versi
 	}
 	rowSize := indexRowSize + uvarintLen(uint64(len(name))) + len(name)
 
-	// the row count times the longest name can pass a 32-bit int, compare in uint64
+	// the row count times the longest name can pass a 32-bit int, compare in uint64.
+	// Reset first: the budget must not depend on the previous record's leftovers.
+	indexBuf.wb.Reset()
 	if uint64(copies+level-1)*uint64(rowSize) >= uint64(indexBuf.wb.FreeSize()) {
 		return errBufOverflow
 	}
-	indexBuf.wb.Reset()
 
 	// Tree
 	indexBuf.wb.WriteUint16(treeDate)

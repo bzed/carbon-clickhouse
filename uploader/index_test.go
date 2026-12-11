@@ -817,6 +817,71 @@ func TestIndexParseNameBounds(t *testing.T) {
 			assert.Equal(t, 0, indexBuf.wb.Used)
 		}
 	})
+
+	t.Run("threshold is byte-exact", func(t *testing.T) {
+		// a dotless name has no ancestor rows, so with the daily index the
+		// buffer holds exactly four rows of 10+uvarintLen+len bytes; the guard
+		// must count the 3-byte varint too, or names of 131060..131061 bytes
+		// slip through and panic in the fourth WriteBytes
+		for _, tc := range []struct {
+			name string
+			n    int
+			fits bool
+		}{
+			{"131055 accepted", 131055, true},           // 4*(10+3+131055) = 524272
+			{"131059 exact fit refused", 131059, false}, // 4*131072 = 524288
+			{"131061 refused", 131061, false},           // 4*131074 = 524296
+		} {
+			name := bytes.Repeat([]byte{'a'}, tc.n)
+			indexBuf, err := parse(t, name, false)
+			if tc.fits {
+				if err != nil {
+					t.Fatalf("%s: parseName() got error: %v", tc.name, err)
+				}
+				if want := 4 * (10 + 3 + tc.n); indexBuf.wb.Used != want {
+					t.Errorf("%s: parseName() wrote %d bytes, want %d", tc.name, indexBuf.wb.Used, want)
+				}
+			} else {
+				if err != errBufOverflow {
+					t.Fatalf("%s: parseName() got %v, want %v", tc.name, err, errBufOverflow)
+				}
+				assert.Equal(t, 0, indexBuf.wb.Used)
+			}
+		}
+	})
+
+	t.Run("budget ignores the previous record", func(t *testing.T) {
+		// the guard must measure a fresh buffer: a record that fits must not
+		// be rejected because an earlier record left the buffer nearly full
+		indexBuf := getIndexBuffer()
+		t.Cleanup(func() { releaseIndexBuffer(indexBuf) })
+
+		// two copies of a 200000-byte name leave Used at 400026
+		first := bytes.Repeat([]byte{'a'}, 200000)
+		if len(first) > len(indexBuf.reverseName) {
+			indexBuf.reverseName = make([]byte, len(first)*2)
+		}
+		RowBinary.ReverseBytesTo(indexBuf.reverseName[:len(first)], first)
+		if err := u.parseName(first, indexBuf.reverseName[:len(first)], treeDate, days, version, true, indexBuf); err != nil {
+			t.Fatalf("parseName(first) got error: %v", err)
+		}
+		if indexBuf.wb.Used == 0 {
+			t.Fatalf("parseName(first) wrote nothing")
+		}
+
+		// four copies of a 62000-byte name need 248052 bytes and must fit
+		second := bytes.Repeat([]byte{'b'}, 62000)
+		if len(second) > len(indexBuf.reverseName) {
+			indexBuf.reverseName = make([]byte, len(second)*2)
+		}
+		RowBinary.ReverseBytesTo(indexBuf.reverseName[:len(second)], second)
+		if err := u.parseName(second, indexBuf.reverseName[:len(second)], treeDate, days, version, false, indexBuf); err != nil {
+			t.Fatalf("parseName(second) got error: %v", err)
+		}
+		if want := 4 * (10 + 3 + len(second)); indexBuf.wb.Used != want {
+			t.Errorf("parseName(second) wrote %d bytes, want %d", indexBuf.wb.Used, want)
+		}
+	})
 }
 
 func readIndexRecords(t *testing.T, b io.Reader) []indexRecord {
