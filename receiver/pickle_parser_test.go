@@ -121,12 +121,32 @@ func TestPickleBinstringAllocationCap(t *testing.T) {
 		if got := base.stat.errors; got != 1 {
 			t.Errorf("errors = %d, want 1", got)
 		}
+		select {
+		case wb := <-writeChan:
+			t.Errorf("unexpected %d-byte write for a rejected message", wb.Len())
+			wb.Release()
+		default:
+		}
 		err := pickle.ParseMessage(body, func(string, float64, int64) {})
 		if err == nil {
 			t.Fatalf("ParseMessage accepted a BINUNICODE length of 0x7fffffff")
 		}
 		if !strings.Contains(err.Error(), "BINUNICODE length 2147483647") {
 			t.Errorf("ParseMessage error = %v, want a BINUNICODE length rejection", err)
+		}
+	})
+
+	// The cap is pinned to the frame cap from above: this subtest fails if
+	// MaxBinStringLen is raised past maxPickleMessageSize, so the string cap
+	// can never silently grow beyond the frame that could carry the string.
+	t.Run("frame cap plus one is the rejection boundary", func(t *testing.T) {
+		body := []byte{'T', 0x01, 0x00, 0x00, 0x04} // 0x04000001 = frame cap + 1
+		err := pickle.ParseMessage(body, func(string, float64, int64) {})
+		if err == nil {
+			t.Fatalf("ParseMessage accepted a BINSTRING length of frame cap + 1")
+		}
+		if !strings.Contains(err.Error(), "BINSTRING length 67108865") {
+			t.Errorf("ParseMessage error = %v, want a BINSTRING length 67108865 rejection", err)
 		}
 	})
 
@@ -182,5 +202,21 @@ func TestPickleMalformedCountsError(t *testing.T) {
 	base.PickleParseBytes(context.Background(), []byte("not a pickle"), uint32(time.Now().Unix()))
 	if got := base.stat.errors; got != 1 {
 		t.Errorf("errors = %d, want 1", got)
+	}
+}
+
+// A high-bit BINUNICODE length assembles into a negative int32; it must be
+// rejected explicitly rather than slipping through as an empty string and
+// surfacing later as a confusing unexpected-EOF.
+func TestPickleBinunicodeNegativeLength(t *testing.T) {
+	// 'X' (BINUNICODE) + little-endian 0xffffffff = -1 as int32.
+	body := []byte{'X', 0xff, 0xff, 0xff, 0xff}
+
+	err := pickle.ParseMessage(body, func(string, float64, int64) {})
+	if err == nil {
+		t.Fatal("ParseMessage accepted a negative BINUNICODE length")
+	}
+	if !strings.Contains(err.Error(), "BINUNICODE length -1") {
+		t.Errorf("ParseMessage error = %v, want a negative BINUNICODE length rejection", err)
 	}
 }

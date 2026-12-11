@@ -637,7 +637,9 @@ func (d *Decoder) loadBinUnicode() error {
 		length = length | (int32(t) << uint(8*i))
 	}
 	// LOCAL PATCH, not upstream: same rule as loadBinString, see MaxBinStringLen.
-	if length > MaxBinStringLen {
+	// The sign check matters: length is an int32 assembled from four bytes, and
+	// a high-bit length would otherwise decode as negative and slip through.
+	if length < 0 || length > MaxBinStringLen {
 		return fmt.Errorf("pickle: BINUNICODE length %d exceeds %d bytes", length, MaxBinStringLen)
 	}
 	rawB := []byte{}
