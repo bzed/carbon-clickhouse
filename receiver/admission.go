@@ -213,6 +213,36 @@ func (base *Base) watchPausedGauge(ctx context.Context) {
 	}
 }
 
+// tryAcquireConnSlot takes one accepted-connection slot. It never blocks: an
+// uncapped receiver always succeeds, a full semaphore reports a refusal, and a
+// cancelled receiver reports shutdown. Every arm is in a select because a bare
+// `base.connSem <- struct{}{}` in the accept loop would hang Stop on the accept
+// goroutine, the same failure class as the parseChan shutdown hang (audit:
+// receiver/tcp.go:TCP.HandleConnection:no-accepted-connection-cap).
+func (base *Base) tryAcquireConnSlot(ctx context.Context) (acquired, stopped bool) {
+	if base.connSem == nil {
+		return true, false
+	}
+	select {
+	case base.connSem <- struct{}{}:
+		return true, false
+	case <-ctx.Done():
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// releaseConnSlot returns an accepted-connection slot. It runs from the
+// handler goroutine's defer, so no handler exit path (early return on shutdown
+// included) can leak a slot and wedge the listener at the cap.
+func (base *Base) releaseConnSlot() {
+	if base.connSem == nil {
+		return
+	}
+	<-base.connSem
+}
+
 func sleepCtx(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -232,6 +262,11 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // counts them as rejected and waits race-free on the gate for the resume,
 // then re-binds the same address. Accept errors that are not "listener
 // closed" back off from 5 ms, doubling to 1 s. Shutdown via ctx never blocks.
+//
+// With a connection cap configured (Base.maxConnections), every accepted
+// connection holds one semaphore slot for the lifetime of its handler; the
+// excess is closed immediately and counted as rejected. The slot is taken
+// without blocking on the semaphore, so a full cap can never park this loop.
 func (base *Base) serveGated(ctx context.Context, addr *net.TCPAddr, handle func(net.Conn)) error {
 	ln := base.takeGateListener()
 	if ln == nil {
@@ -246,6 +281,7 @@ func (base *Base) serveGated(ctx context.Context, addr *net.TCPAddr, handle func
 
 	var delay time.Duration
 	paused := false
+	refusing := false
 
 	for {
 		if ctx.Err() != nil {
@@ -295,8 +331,36 @@ func (base *Base) serveGated(ctx context.Context, addr *net.TCPAddr, handle func
 			}
 			delay = 0
 
+			// Take a connection slot before the handler is started, so the
+			// excess is refused without ever being tracked or allocating a
+			// parse Buffer.
+			acquired, stopped := base.tryAcquireConnSlot(ctx)
+			if stopped {
+				conn.Close()
+				base.closeGateListener()
+				return nil
+			}
+			if !acquired {
+				atomic.AddUint64(&base.stat.rejected, 1)
+				conn.Close()
+				if !refusing {
+					refusing = true
+					base.logger.Warn("connection cap reached, refusing connections",
+						zap.String("addr", addr.String()), zap.Int("max-connections", base.maxConnections))
+				}
+				continue
+			}
+			if refusing {
+				refusing = false
+				base.logger.Info("connection cap cleared, accepting connections",
+					zap.String("addr", addr.String()), zap.Int("max-connections", base.maxConnections))
+			}
+
 			tracked := base.trackConn(conn)
 			base.Go(func(ctx context.Context) {
+				// Released here, in the handler's defer: handle may return
+				// early on shutdown and must never leak its slot.
+				defer base.releaseConnSlot()
 				handle(tracked)
 				tracked.Close()
 			})

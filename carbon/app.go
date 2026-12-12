@@ -339,6 +339,7 @@ func (app *App) Start() (err error) {
 			receiver.DropPast(uint32(conf.Tcp.DropPast.Value().Seconds())),
 			receiver.DropLongerThan(conf.Tcp.DropLongerThan),
 			receiver.ReadTimeout(uint32(conf.Tcp.ReadTimeout.Value().Seconds())),
+			receiver.MaxConnections(conf.Tcp.MaxConnections),
 			receiver.BlacklistRegex(conf.Common.BlacklistRegex),
 			receiver.WithAdmission(app.Budget),
 		)
@@ -379,6 +380,7 @@ func (app *App) Start() (err error) {
 			receiver.DropFuture(uint32(conf.Pickle.DropFuture.Value().Seconds())),
 			receiver.DropPast(uint32(conf.Pickle.DropPast.Value().Seconds())),
 			receiver.DropLongerThan(conf.Pickle.DropLongerThan),
+			receiver.MaxConnections(conf.Pickle.MaxConnections),
 			receiver.BlacklistRegex(conf.Common.BlacklistRegex),
 			receiver.WithAdmission(app.Budget),
 		)
