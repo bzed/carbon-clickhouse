@@ -2,6 +2,7 @@ package receiver
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 )
@@ -15,7 +16,90 @@ const (
 	// snappy payload in the prometheus receiver, a defence against snappy
 	// bombs whose small compressed body claims a huge decoded size.
 	maxSnappyDecodedSize = 256 << 20
+
+	// maxSnappyDecodedOverhead is the headroom kept free below
+	// maxSnappyDecodedSize. snappy.Decode allocates the declared decoded
+	// length in one make() before it validates a single block, so a body
+	// declaring the maximum must be refused by the length check, not by the
+	// decoder that already committed the memory.
+	maxSnappyDecodedOverhead = 1 << 20
+
+	// maxSnappyExpansion bounds the declared decoded length relative to the
+	// compressed body actually sent. A legitimate remote-write payload
+	// compresses metric data well within 32x; a hostile body declaring more
+	// than that is a decompression bomb sizing its allocation from the
+	// declaration, not from the bytes present.
+	maxSnappyExpansion = 32
+
+	// DefaultMaxInflightRequests bounds how many HTTP metric requests a single
+	// listener handles at once. Every in-flight request pins at least its write
+	// buffer and, in the prometheus receiver, its decoded body, so without a
+	// cap the number of open connections decides the process's peak heap. It is
+	// the fallback used when max-in-flight-requests is 0 or unset.
+	DefaultMaxInflightRequests = 16
 )
+
+// snappyDecodedLenAllowed reports whether a snappy block of compressedLen
+// bytes declaring decodedLen decoded bytes may be handed to snappy.Decode.
+// Both bounds are needed: the absolute cap keeps the allocation within
+// maxSnappyDecodedSize, and the expansion bound keeps it proportional to the
+// bytes the sender actually provided, so a tiny body cannot reserve memory
+// near the cap.
+func snappyDecodedLenAllowed(decodedLen, compressedLen int) bool {
+	if decodedLen > maxSnappyDecodedSize-maxSnappyDecodedOverhead {
+		return false
+	}
+	return decodedLen <= maxSnappyExpansion*compressedLen+maxSnappyDecodedOverhead
+}
+
+// MaxInflightRequests creates an option for New constructor: it bounds how many
+// requests one HTTP listener serves at once (0 means
+// DefaultMaxInflightRequests).
+// maxInflightRequestsHardCap is the largest in-flight cap an option may set:
+// anything higher would silently disable the gate (a buffered channel costs
+// nothing) instead of bounding it, and on 32-bit the int conversion of a
+// uint32 near math.MaxUint32 would panic make().
+const maxInflightRequestsHardCap = 1 << 20
+
+func MaxInflightRequests(n uint32) Option {
+	return func(r interface{}) error {
+		if n > maxInflightRequestsHardCap {
+			return fmt.Errorf("max-in-flight-requests %d exceeds %d", n, maxInflightRequestsHardCap)
+		}
+		if t, ok := r.(*Base); ok {
+			t.maxInflightRequests = n
+		}
+		return nil
+	}
+}
+
+// initInflight sizes the in-flight gate. A cap of 0 falls back to
+// DefaultMaxInflightRequests instead of meaning "unlimited": a receiver built
+// without the option must not silently reopen the hole.
+func (base *Base) initInflight() {
+	n := base.maxInflightRequests
+	if n == 0 || n > maxInflightRequestsHardCap {
+		n = DefaultMaxInflightRequests
+	}
+	base.inflightSlots = make(chan struct{}, n)
+}
+
+// acquireInflight takes an in-flight slot without blocking; false means the
+// caller must refuse the request before reading its body.
+func (base *Base) acquireInflight() bool {
+	select {
+	case base.inflightSlots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// releaseInflight gives the slot back once the request is done with its
+// buffers.
+func (base *Base) releaseInflight() {
+	<-base.inflightSlots
+}
 
 // readLimitedBody reads the request body up to maxHTTPBodySize. On error it
 // returns the HTTP status to answer with, next to the error: 413 when the
