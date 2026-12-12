@@ -482,27 +482,33 @@ func TestSnappyDecodedLenNoOverflow(t *testing.T) {
 // Connection: close so net/http does not drain the body first.
 func TestHTTPInflightRejectClosesConnection(t *testing.T) {
 	cases := []struct {
-		name  string
-		build func(chan *RowBinary.WriteBuffer, ...Option) (http.Handler, *Base)
+		name, url string
+		slots     func(Receiver) (*Base, string)
 	}{
-		{"prometheus", func(ch chan *RowBinary.WriteBuffer, opts ...Option) (http.Handler, *Base) {
-			rcv := newPromReceiver(ch, opts...)
-			return rcv, &rcv.Base
+		{"prometheus", "prometheus://127.0.0.1:0", func(r Receiver) (*Base, string) {
+			p := r.(*PrometheusRemoteWrite)
+			return &p.Base, p.Addr().String()
 		}},
-		{"telegraf_http_json", func(ch chan *RowBinary.WriteBuffer, opts ...Option) (http.Handler, *Base) {
-			rcv := newTelegrafReceiver(ch, opts...)
-			return rcv, &rcv.Base
+		{"telegraf_http_json", "telegraf+http+json://127.0.0.1:0", func(r Receiver) (*Base, string) {
+			p := r.(*TelegrafHttpJson)
+			return &p.Base, p.Addr().String()
 		}},
 	}
 	for _, c := range cases {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
-			handler, base := c.build(make(chan *RowBinary.WriteBuffer), MaxInflightRequests(1))
+			rcv, err := New(c.url, tags.DisabledTagConfig(),
+				WriteChan(make(chan *RowBinary.WriteBuffer)),
+				MaxInflightRequests(1),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rcv.Stop()
+			base, addr := c.slots(rcv)
 			base.inflightSlots <- struct{}{} // gate full
-			srv := httptest.NewServer(handler)
-			t.Cleanup(srv.Close)
 
-			conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+			conn, err := net.Dial("tcp", addr)
 			if err != nil {
 				t.Fatal(err)
 			}
