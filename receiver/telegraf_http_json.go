@@ -168,6 +168,14 @@ metricsLoop:
 			sb.WriteString(metricName)
 
 			if f != "value" {
+				// Escaping never shortens a key, so a raw key above the
+				// writer's per-point bound can only produce a doomed point:
+				// reject it before escape.PathTo allocates up to 3x its size.
+				if len(f) > RowBinary.WriteBufferSize-50 {
+					atomic.AddUint64(&rcv.stat.tooLongDropped, 1)
+					err = errTelegrafPayloadTooLarge
+					break metricsLoop
+				}
 				sb.WriteString(rcv.concatCharacter)
 				escape.PathTo(f, &sb)
 			}
