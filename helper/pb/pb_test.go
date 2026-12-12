@@ -63,6 +63,21 @@ func TestBytesRejectsOversizeLength(t *testing.T) {
 		assert.Zero(t, v)
 	})
 
+	t.Run("Uint64RejectsTenthByteOverflow", func(t *testing.T) {
+		// 10 bytes, but the last byte carries more than the single value
+		// bit that still fits: the shift would silently wrap the result
+		frame := []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}
+
+		var (
+			v   uint64
+			err error
+		)
+		require.NotPanics(t, func() { v, _, err = Uint64(frame) })
+
+		assert.ErrorIs(t, err, ErrorTruncated)
+		assert.Zero(t, v)
+	})
+
 	t.Run("Uint64AcceptsMaxLength", func(t *testing.T) {
 		// 10-byte varint for math.MaxUint64
 		frame := []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}
