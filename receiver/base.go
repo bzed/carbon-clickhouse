@@ -40,7 +40,7 @@ type Base struct {
 		blacklistRegexDropped uint64 // atomic
 		bufferExceededDropped uint64 // atomic
 		paused                int64  // atomic, gauge: 1 while the admission gate is paused
-		rejected              uint64 // atomic, counter: connections/datagrams dropped at the gate
+		rejected              uint64 // atomic, counter: connections/datagrams/requests refused at a gate (admission, in-flight cap)
 	}
 	// droppedList is the ring of recorded drops, guarded by droppedListMu.
 	// droppedListLast identifies (full length plus hash) the last recorded
@@ -62,6 +62,9 @@ type Base struct {
 	logger             *zap.Logger
 	Tags               tags.TagConfig
 	concatCharacter    string
+
+	maxInflightRequests uint32        // 0 = DefaultMaxInflightRequests
+	inflightSlots       chan struct{} // in-flight gate, sized by initInflight
 
 	admission         Admission // pause/resume gate, nil means always accepting
 	gateMu            sync.Mutex
@@ -94,6 +97,8 @@ func (base *Base) Init(logger *zap.Logger, config tags.TagConfig, opts ...Option
 			logger.Error("receiver option", zap.Error(err))
 		}
 	}
+
+	base.initInflight()
 }
 
 func (base *Base) isDrop(nowTime uint32, metricTime uint32) bool {
