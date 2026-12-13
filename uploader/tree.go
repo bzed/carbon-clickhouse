@@ -2,7 +2,6 @@ package uploader
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"sync/atomic"
@@ -49,13 +48,6 @@ func NewTree(base *Base) *Tree {
 func (u *Tree) Stat(send func(metric string, value float64)) {
 	u.cached.Stat(send)
 	send("skipped", float64(atomic.SwapUint32(&u.skipped, 0)))
-}
-
-// uvarintLen is the length binary.PutUvarint encodes v to, as WriteBytes
-// prefixes a path with it.
-func uvarintLen(v uint64) int {
-	var buf [binary.MaxVarintLen64]byte
-	return binary.PutUvarint(buf[:], v)
 }
 
 // parseFile writes the tree records of one spool file to out. newSeries is
