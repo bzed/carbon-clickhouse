@@ -46,6 +46,7 @@ type tcpConfig struct {
 	DropPast       *config.Duration `toml:"drop-past"`
 	DropLongerThan uint16           `toml:"drop-longer-than"`
 	ReadTimeout    *config.Duration `toml:"read-timeout"`
+	MaxConnections int              `toml:"max-connections"`
 }
 
 type pickleConfig struct {
@@ -54,6 +55,7 @@ type pickleConfig struct {
 	DropFuture     *config.Duration `toml:"drop-future"`
 	DropPast       *config.Duration `toml:"drop-past"`
 	DropLongerThan uint16           `toml:"drop-longer-than"`
+	MaxConnections int              `toml:"max-connections"`
 }
 
 type grpcConfig struct {
@@ -165,6 +167,7 @@ func NewConfig() *Config {
 			ReadTimeout: &config.Duration{
 				Duration: 120 * time.Second,
 			},
+			MaxConnections: 1024,
 		},
 		Pickle: pickleConfig{
 			Listen:         ":2004",
@@ -172,6 +175,7 @@ func NewConfig() *Config {
 			DropFuture:     &config.Duration{},
 			DropPast:       &config.Duration{},
 			DropLongerThan: 0,
+			MaxConnections: 1024,
 		},
 		Grpc: grpcConfig{
 			Listen:               ":2005",
@@ -317,6 +321,14 @@ func ReadConfig(filename string, exactConfig bool) (*Config, error) {
 		if _, err := regexp.Compile(cfg.Common.BlacklistRegex); err != nil {
 			return nil, fmt.Errorf("invalid regex in blacklist-regex option: %s", err.Error())
 		}
+	}
+
+	if cfg.Tcp.MaxConnections < 0 {
+		return nil, fmt.Errorf("invalid tcp max-connections: %d (must be >= 0, 0 disables the cap)", cfg.Tcp.MaxConnections)
+	}
+
+	if cfg.Pickle.MaxConnections < 0 {
+		return nil, fmt.Errorf("invalid pickle max-connections: %d (must be >= 0, 0 disables the cap)", cfg.Pickle.MaxConnections)
 	}
 
 	if cfg.Logging == nil {

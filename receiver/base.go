@@ -58,6 +58,8 @@ type Base struct {
 	dropPastSeconds    uint32
 	dropTooLongLimit   uint16
 	readTimeoutSeconds uint32
+	maxConnections     int           // 0 means no accepted-connection cap
+	connSem            chan struct{} // one slot per served TCP connection, nil when uncapped
 	blacklistRegex     *regexp.Regexp
 	writeChan          chan *RowBinary.WriteBuffer
 	logger             *zap.Logger
@@ -100,6 +102,12 @@ func (base *Base) Init(logger *zap.Logger, config tags.TagConfig, opts ...Option
 	}
 
 	base.initInflight()
+
+	// The accepted-connection slots are created once the options have set the
+	// limit; a nil semaphore means uncapped.
+	if base.maxConnections > 0 {
+		base.connSem = make(chan struct{}, base.maxConnections)
+	}
 }
 
 // senderCtx returns the receiver's stop context. Hand-off loops inside
