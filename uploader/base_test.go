@@ -1,6 +1,7 @@
 package uploader
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -353,4 +354,33 @@ func TestVanishedFileDropped(t *testing.T) {
 
 	_, err = os.Lstat(filepath.Join(uploadDir, "_default.200"))
 	assert.True(os.IsNotExist(err), "vanished file must not be marked finished")
+}
+
+// TestInsertRowBinaryLimitsResponse pins that the error path reads a bounded
+// amount of the response body: a hostile or broken ClickHouse endpoint that
+// streams megabytes must not be copied into memory (and into the error
+// string, which ends up in the log).
+func TestInsertRowBinaryLimitsResponse(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	const bodySize = 1 << 20
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Clickhouse-Exception-Code", "241")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write(bytes.Repeat([]byte("x"), bodySize))
+	}))
+	defer srv.Close()
+
+	base, _ := newTestBase(t, srv.URL)
+
+	// an already closed pipe sends an empty body, the server fails regardless
+	pr, pw := io.Pipe()
+	require.NoError(pw.Close())
+
+	err := base.insertRowBinary("graphite.points", pr, "")
+	require.Error(err)
+	assert.Contains(err.Error(), "clickhouse exception code 241")
+	assert.LessOrEqual(len(err.Error()), (64<<10)+256, "response body copied into the error must be capped at 64 KiB plus the truncation marker")
 }

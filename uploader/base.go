@@ -513,6 +513,9 @@ func (u *Base) insertRowBinary(table string, data *io.PipeReader, token string) 
 
 	if u.config.CompressData {
 		req, err = http.NewRequest("POST", queryURL, compress(data))
+		if err != nil {
+			return err
+		}
 		req.Header.Add("Content-Encoding", "gzip")
 	} else {
 		req, err = http.NewRequest("POST", queryURL, data)
@@ -532,7 +535,14 @@ func (u *Base) insertRowBinary(table string, data *io.PipeReader, token string) 
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	// the error path copies the body into the error message, so read a bounded
+	// amount: a hostile or broken endpoint must not stream unbounded bytes into
+	// memory (and into the log). One byte beyond the cap tells the operator
+	// the message was truncated.
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
+	if len(body) > 64<<10 {
+		body = append(body[:64<<10], []byte("... (response body truncated at 64 KiB)")...)
+	}
 
 	if exceptionCode := resp.Header.Get("X-Clickhouse-Exception-Code"); exceptionCode != "" && exceptionCode != "0" {
 		return fmt.Errorf("clickhouse exception code %s, response status %d: %s", exceptionCode, resp.StatusCode, string(body))

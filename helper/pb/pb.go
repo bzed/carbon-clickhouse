@@ -8,6 +8,10 @@ import (
 var ErrorTruncated = errors.New("message truncated")
 var ErrorUnknownWireType = errors.New("unknown wire type")
 
+// maxVarintLen is the number of bytes a 64-bit varint can occupy; longer runs
+// are malformed and must not be shifted into a wrapped value.
+const maxVarintLen = 10
+
 func WireType(p []byte) (byte, []byte, error) {
 	for i := 0; i < len(p); i++ {
 		if p[i]&0x80 == 0 { // last byte of varint
@@ -19,7 +23,12 @@ func WireType(p []byte) (byte, []byte, error) {
 
 func Uint64(p []byte) (uint64, []byte, error) {
 	var ret uint64
-	for i := 0; i < len(p); i++ {
+	for i := 0; i < len(p) && i < maxVarintLen; i++ {
+		// the 10th byte may only contribute the final bit; a larger value
+		// would silently wrap the result
+		if i == maxVarintLen-1 && p[i] > 1 {
+			return 0, p, ErrorTruncated
+		}
 		ret += uint64(p[i]&0x7f) << (7 * uint(i))
 		if p[i]&0x80 == 0 { // last byte of varint
 			return ret, p[i+1:], nil
@@ -79,11 +88,14 @@ func Bytes(p []byte) ([]byte, []byte, error) {
 		return nil, p, err
 	}
 
-	l := int(l64)
-
-	if len(p) < l {
+	// bound the declared length against the bytes actually left before the
+	// int conversion: converting first makes the length negative on 32-bit
+	// platforms, where slicing then panics
+	if l64 > uint64(len(p)) {
 		return nil, p, ErrorTruncated
 	}
+
+	l := int(l64)
 
 	return p[:l], p[l:], nil
 }
