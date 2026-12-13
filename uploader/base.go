@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -38,12 +39,14 @@ type Base struct {
 	query      string
 	backoff    *backoff
 	onFinished func(name string) // base name of the file after MarkAsFinished; may be nil
+	attempts   map[string]int    // consecutive parse failures per spool file; guarded by the mutex
 
 	stat struct {
 		uploaded        uint32
 		uploadedMetrics uint64
 		uploadTime      uint64
 		errors          uint32
+		quarantined     uint32
 		delay           int64
 		unhandled       uint32 // @TODO: maxUnhandled
 	}
@@ -61,6 +64,9 @@ func (u *Base) Stat(send func(metric string, value float64)) {
 
 	errors := atomic.SwapUint32(&u.stat.errors, 0)
 	send("errors", float64(errors))
+
+	quarantined := atomic.SwapUint32(&u.stat.quarantined, 0)
+	send("quarantined", float64(quarantined))
 
 	delay := atomic.LoadInt64(&u.stat.delay)
 	send("delay", float64(delay))
@@ -289,7 +295,16 @@ func (u *Base) formBatch(first string) []string {
 // and does not re-parse the files. Files that arrive during the backoff are
 // handled as a later batch, never smuggled into the retry. On success every
 // surviving file is marked finished and onFinished is called with its base
-// name. The batch is always removed from the queue on exit (also on context
+// name.
+//
+// A file that fails to PARSE is a terminal failure (see maxAttempts): after
+// maxAttempts consecutive parse failures it is quarantined and taken out of
+// the batch, so the healthy files sharing its INSERT are uploaded instead of
+// being starved by it. Upload failures that belong to no single file
+// (ClickHouse down, a failing INSERT) are not attributed to a file: they only
+// back off, and they never quarantine anything.
+//
+// The batch is always removed from the queue on exit (also on context
 // cancellation); the periodic rescan re-adds whatever is left.
 func (u *Base) handleBatch(ctx context.Context, filenames []string) {
 	defer func() {
@@ -302,7 +317,11 @@ func (u *Base) handleBatch(ctx context.Context, filenames []string) {
 		return
 	}
 
-	logger := u.logger.With(zap.Int("files", len(filenames)))
+	// batch shrinks when a chunk is quarantined; the queue bookkeeping above
+	// covers the whole batch as it was handed in
+	batch := filenames
+
+	logger := u.logger.With(zap.Int("files", len(batch)))
 	logger.Info("start handle")
 
 	for {
@@ -321,7 +340,7 @@ func (u *Base) handleBatch(ctx context.Context, filenames []string) {
 		}
 
 		startTime := time.Now()
-		survivors, n, err := u.handler(ctx, logger, filenames)
+		survivors, n, err := u.handler(ctx, logger, batch)
 
 		duration := time.Since(startTime)
 		atomic.AddUint64(&u.stat.uploadTime, uint64(duration.Milliseconds()))
@@ -330,6 +349,7 @@ func (u *Base) handleBatch(ctx context.Context, filenames []string) {
 			u.backoff.Success()
 			atomic.AddUint32(&u.stat.uploaded, uint32(len(survivors)))
 			atomic.AddUint64(&u.stat.uploadedMetrics, n)
+			u.resetAttempts(batch)
 
 			if len(survivors) == 0 {
 				logger.Info("all files in batch vanished")
@@ -351,6 +371,30 @@ func (u *Base) handleBatch(ctx context.Context, filenames []string) {
 		}
 
 		atomic.AddUint32(&u.stat.errors, 1)
+
+		var parseErr *fileParseError
+		if errors.As(err, &parseErr) {
+			if attempts := u.failAttempt(parseErr.file); attempts >= maxAttempts {
+				if !u.quarantine(logger, parseErr.file, err, attempts) {
+					// the chunk is still in the spool where the rescan finds
+					// it: do not spin on it here
+					u.clearAttempts(parseErr.file)
+				}
+				// drop it so the remaining files of the batch can be uploaded
+				batch = slices.DeleteFunc(slices.Clone(batch), func(fn string) bool {
+					return fn == parseErr.file
+				})
+				if len(batch) == 0 {
+					return
+				}
+				logger.Info("batch continues without the quarantined chunk",
+					zap.String("filename", parseErr.file),
+					zap.Int("files", len(batch)),
+				)
+				continue
+			}
+		}
+
 		logger.Error("handle failed",
 			zap.Uint64("metrics", n),
 			zap.Error(err),

@@ -110,7 +110,10 @@ func (u *cached) upload(ctx context.Context, logger *zap.Logger, filenames []str
 		)
 		uploadResult <- err
 		if err != nil {
-			pipeReader.CloseWithError(err)
+			// marked, so the parse loop cannot mistake the pipe close
+			// for a parse failure of the file it is streaming (see
+			// uploadFailure)
+			pipeReader.CloseWithError(&uploadFailure{err})
 		}
 	})
 
@@ -128,7 +131,25 @@ Loop:
 				// vanished between the stat above and the parse: skip it
 				continue
 			}
-			parseErr = perr
+			var upErr *uploadFailure
+			if errors.As(perr, &upErr) || errors.Is(perr, io.ErrClosedPipe) {
+				// the INSERT side failed and closed the pipe - e.g. a
+				// server rejecting the request before consuming its
+				// body: the failure belongs to no file, so it must not
+				// count towards quarantine. Two closers race here: the
+				// upload goroutine marks its close with uploadFailure,
+				// but the HTTP transport may have given up first and
+				// closed the request body with a plain Close, which
+				// surfaces as io.ErrClosedPipe. Both are upload-side:
+				// a spool file read can never produce either. Break
+				// without a parse error: the flush below returns the
+				// same upload-side error, which handleBatch treats as
+				// transient.
+				break Loop
+			}
+			// attribute the failure to this file, so handleBatch can tell a
+			// chunk that cannot be parsed from a transient upload failure
+			parseErr = &fileParseError{file: fn, err: perr}
 			break Loop
 		}
 	}
