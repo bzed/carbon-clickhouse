@@ -229,8 +229,8 @@ func (u *Index) parseFile(filename string, out io.Writer, newSeries map[string]b
 	}
 
 	for {
-		name, err := reader.ReadRecord()
-		if err != nil { // io.EOF or corrupted file
+		name, ok := u.nextRecord(reader, "index", filename)
+		if !ok {
 			break
 		}
 

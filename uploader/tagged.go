@@ -272,8 +272,8 @@ func (u *Tagged) parseFile(filename string, out io.Writer, newSeries map[string]
 	}
 
 	for {
-		name, err := reader.ReadRecord()
-		if err != nil { // io.EOF or corrupted file
+		name, ok := u.nextRecord(reader, "tagged", filename)
+		if !ok {
 			break
 		}
 
