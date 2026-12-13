@@ -52,7 +52,14 @@ func (u *Points) parseAndFilter(filename string, out io.Writer) (uint64, error) 
 	for {
 		name, err := reader.ReadRecord()
 		if err != nil { // io.EOF or corrupted file
-			break
+			if errors.Is(err, io.EOF) {
+				return n, nil
+			}
+			// A truncated or corrupted chunk must fail the batch (it is
+			// retried by the backoff machinery) instead of being uploaded
+			// as a shorter, "successful" one: the intact prefix is counted
+			// and the error is returned.
+			return n, err
 		}
 
 		blacklisted := false
@@ -71,8 +78,6 @@ func (u *Points) parseAndFilter(filename string, out io.Writer) (uint64, error) 
 			n++
 		}
 	}
-
-	return n, nil
 }
 
 // upload streams all files of the batch into one INSERT ... FORMAT RowBinary

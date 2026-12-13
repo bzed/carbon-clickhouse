@@ -432,3 +432,78 @@ func TestWriterFailsConfirmOnWriteError(t *testing.T) {
 	default:
 	}
 }
+
+// TestCloseChunkFinalizeErrorReported pins closeChunk's finalization path: a
+// flush/close failure while the chunk is being finalized is a broken chunk, so
+// it is counted once, reported to the space accounting and logged exactly like
+// a mid-chunk write failure, while the chunk itself is still published (its
+// bytes land on disk and it is linked into the uploader queue, so nothing is
+// lost beyond the error being visible). A clean finalization bumps nothing.
+func TestCloseChunkFinalizeErrorReported(t *testing.T) {
+	dir := t.TempDir()
+	acct := &fakeAcct{}
+	// switchSize rotates on size, so closeChunk runs without waiting for the
+	// 1 h chunk interval.
+	w, in := newTestWriter(t, dir, 250, []string{"graphite"}, acct)
+	require.NoError(t, w.Start())
+	defer w.Stop()
+
+	push := func() {
+		b := RowBinary.GetWriteBuffer()
+		b.Write(make([]byte, 100))
+		in <- b
+	}
+	fill := func() {
+		for i := 0; i < 3; i++ {
+			push()
+		}
+	}
+
+	// Pin: a clean finalization must not count or report anything.
+	fill()
+	require.Eventually(t, func() bool { return len(acct.addedCalls()) == 1 }, 5*time.Second, 10*time.Millisecond,
+		"the first chunk was never closed")
+
+	stats := map[string]float64{}
+	w.Stat(func(metric string, value float64) { stats[metric] = value })
+	require.Zero(t, stats["writeErrors"], "a clean close must not count a write error")
+	require.Empty(t, acct.writeErrors(), "a clean close must not report a write error")
+	require.Equal(t, []int64{300}, acct.addedCalls())
+
+	// Now make the finalization of the second chunk fail as if the last
+	// flush hit ENOSPC.
+	var enospc error = syscall.ENOSPC
+	w.failFinalize.Store(&enospc)
+
+	fill()
+	require.Eventually(t, func() bool { return len(acct.addedCalls()) == 2 }, 5*time.Second, 10*time.Millisecond,
+		"the chunk with the failing finalization was never closed")
+	w.failFinalize.Store(nil)
+
+	// The failure is visible: one count, one report, and both chunks are
+	// accounted on disk.
+	stats = map[string]float64{}
+	w.Stat(func(metric string, value float64) { stats[metric] = value })
+	require.Equal(t, float64(1), stats["writeErrors"], "a failed finalization must be counted exactly once")
+	reported := acct.writeErrors()
+	require.Len(t, reported, 1, "ReportWriteError must fire exactly once for a failed finalization")
+	require.ErrorIs(t, reported[0], syscall.ENOSPC)
+	require.Equal(t, []int64{300, 300}, acct.addedCalls())
+
+	// The chunk is still published, with its full payload: the finalization
+	// error must not truncate it or keep it out of the uploader queue.
+	require.Eventually(t, func() bool {
+		links, err := os.ReadDir(filepath.Join(dir, "graphite"))
+		if err != nil || len(links) != 2 {
+			return false
+		}
+		for _, link := range links {
+			fi, err := os.Stat(filepath.Join(dir, "graphite", link.Name()))
+			if err != nil || fi.Size() != 300 {
+				return false
+			}
+		}
+		return true
+	}, 5*time.Second, 10*time.Millisecond,
+		"both chunks, including the one that failed finalization, must be published with their full payload")
+}

@@ -101,6 +101,10 @@ type Writer struct {
 	// failWrites is a test hook: when non-nil, writes and idle flushes fail
 	// with the stored error before touching the output buffer.
 	failWrites atomic.Pointer[error]
+
+	// failFinalize is a test hook: when non-nil, the finalization of a chunk
+	// fails with the stored error.
+	failFinalize atomic.Pointer[error]
 }
 
 func New(in chan *RowBinary.WriteBuffer, path string, switchSize int64, autoInterval *config.ChunkAutoInterval, compAlgo config.CompAlgo, compLevel int, uploaders []string, onFinish func(string) error, acct SpaceAccounting) *Writer {
@@ -196,12 +200,11 @@ func (w *Writer) worker(ctx context.Context) {
 	var errLogged bool  // log at most one write error per chunk
 	var brokenErr error // first error that broke the current chunk
 
-	cwrClose := func() {
-		if cwr != nil {
-			if err := cwr.Close(); err != nil {
-				w.logger.Error("CompWriter close failed", zap.Error(err))
-			}
+	cwrClose := func() error {
+		if cwr == nil {
+			return nil
 		}
+		return cwr.Close()
 	}
 
 	// reportWriteError counts a write/flush error, reports it to the space
@@ -226,15 +229,30 @@ func (w *Writer) worker(ctx context.Context) {
 	}
 
 	// closeChunk closes the current chunk and accounts its on-disk size
-	// before the onFinish callback is invoked for it.
+	// before the onFinish callback is invoked for it. Finalization errors
+	// (buffer flush, compressor close, file close) go through
+	// reportWriteError: a chunk that cannot be finalized is broken exactly
+	// like one that failed a write, so the failure is counted once, reported
+	// to the space accounting and logged. The chunk is still finalized and
+	// published, so nothing is lost beyond the error being visible.
 	closeChunk := func() {
 		if out == nil {
 			return
 		}
 
-		outBuf.Flush()
-		cwrClose()
-		out.Close()
+		if e := w.failFinalize.Load(); e != nil {
+			reportWriteError(*e)
+		}
+
+		if err := outBuf.Flush(); err != nil {
+			reportWriteError(err)
+		}
+		if err := cwrClose(); err != nil {
+			reportWriteError(err)
+		}
+		if err := out.Close(); err != nil {
+			reportWriteError(err)
+		}
 
 		if w.acct != nil {
 			if fi, err := os.Stat(fn); err == nil {
@@ -247,9 +265,17 @@ func (w *Writer) worker(ctx context.Context) {
 
 	defer func() {
 		if out != nil {
-			outBuf.Flush()
-			cwrClose()
-			out.Close()
+			// The final chunk of a run is never published, so its
+			// finalization errors are only logged.
+			if err := outBuf.Flush(); err != nil {
+				w.logger.Error("chunk flush failed", zap.String("filename", fn), zap.Error(err))
+			}
+			if err := cwrClose(); err != nil {
+				w.logger.Error("CompWriter close failed", zap.String("filename", fn), zap.Error(err))
+			}
+			if err := out.Close(); err != nil {
+				w.logger.Error("chunk close failed", zap.String("filename", fn), zap.Error(err))
+			}
 
 			w.logger.Info("chunk switched", zap.String("filename", fn), zap.Int64("size", size))
 		}
