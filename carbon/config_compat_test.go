@@ -94,6 +94,7 @@ func TestConfigCompat(t *testing.T) {
 
 		assert.Equal(t, int64(1<<30), cfg.Data.MinFree.Value())
 		assert.EqualValues(t, 0, cfg.Data.MaxSize.Value())
+		assert.EqualValues(t, 256, cfg.Grpc.MaxConcurrentStreams)
 		assert.Len(t, cfg.Logging, 1)
 		assert.Len(t, cfg.Upload, 2)
 
@@ -198,6 +199,7 @@ enabled = false
 
 [grpc]
 enabled = false
+max-concurrent-streams = 8
 
 [prometheus]
 enabled = false
@@ -210,6 +212,8 @@ file = %q
 level = "debug"
 `, filepath.Join(dir, "spool"), caPath, keyPath, certPath, filepath.Join(dir, "carbon-clickhouse.log"))), true)
 		require.NoError(t, err)
+
+		assert.EqualValues(t, 8, cfg.Grpc.MaxConcurrentStreams)
 
 		// the single-bracket [logging] header is rewritten to [[logging]]
 		require.Len(t, cfg.Logging, 1)
