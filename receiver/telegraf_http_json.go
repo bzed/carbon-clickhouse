@@ -144,6 +144,15 @@ metricsLoop:
 }
 
 func (rcv *TelegrafHttpJson) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Take an in-flight slot before reading anything: the number of requests
+	// pinning a write buffer and a decoded JSON document is bounded by the
+	// gate, not by the number of open connections.
+	if !rcv.acquireInflight() {
+		rcv.rejectOverloaded(w)
+		return
+	}
+	defer rcv.releaseInflight()
+
 	// Consult the admission gate exactly once, at the very start of the
 	// request: in-flight requests complete, only new ones are rejected. The
 	// body is not read while paused.

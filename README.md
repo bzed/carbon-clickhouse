@@ -265,6 +265,10 @@ enabled = false
 drop-future = "0s"
 drop-past = "0s"
 drop-longer-than = 0
+# how many requests this listener serves at once, before answering 503 and
+# Retry-After; each in-flight request pins a write buffer and a decoded body
+# (0 or unset = 16)
+max-in-flight-requests = 16
 
 [telegraf_http_json]
 listen = ":2007"
@@ -274,6 +278,9 @@ drop-past = "0s"
 drop-longer-than = 0
 # the character to join telegraf metric and field (default is "_" for historical reason and Prometheus compatibility)
 concat = "."
+# how many requests this listener serves at once, before answering 503 and
+# Retry-After (0 or unset = 16)
+max-in-flight-requests = 16
 
 # Golang pprof + some extra locations
 #
@@ -327,7 +334,7 @@ Behaviour per protocol while paused:
 | Protocol | Behaviour |
 | --- | --- |
 | TCP, pickle | The listening socket and existing connections are closed (relays get "connection refused" and fail over); the listener is re-bound on the same port on resume |
-| Prometheus remote-write, telegraf HTTP JSON | HTTP `503` with `Retry-After: 30` |
+| Prometheus remote-write, telegraf HTTP JSON | HTTP `503` with `Retry-After: 30` when the spool budget is paused; over the in-flight cap: `503` with `Retry-After: 5`, counted in `rejected` |
 | gRPC | `codes.Unavailable` ("carbon-clickhouse spool full") |
 | UDP | Datagrams are dropped and counted |
 

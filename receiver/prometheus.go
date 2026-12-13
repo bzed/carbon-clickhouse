@@ -212,6 +212,15 @@ func (rcv *PrometheusRemoteWrite) unpackDefault(ctx context.Context, bufBody []b
 }
 
 func (rcv *PrometheusRemoteWrite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Take an in-flight slot before reading anything: the number of requests
+	// pinning a write buffer and a decoded body is bounded by the gate, not by
+	// the number of open connections.
+	if !rcv.acquireInflight() {
+		rcv.rejectOverloaded(w)
+		return
+	}
+	defer rcv.releaseInflight()
+
 	// Consult the admission gate exactly once, at the very start of the
 	// request: in-flight requests complete, only new ones are rejected. The
 	// body is not read while paused.
@@ -231,13 +240,15 @@ func (rcv *PrometheusRemoteWrite) ServeHTTP(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Check the claimed decoded length before allocating: a small body can
-	// declare a decompression bomb far above maxSnappyDecodedSize.
+	// declare a decompression bomb far above maxSnappyDecodedSize, and snappy
+	// allocates the declared length before it can reject the payload as
+	// corrupt, so the check also keeps maxSnappyDecodedOverhead free.
 	decodedLen, err := snappy.DecodedLen(compressed)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if decodedLen > maxSnappyDecodedSize {
+	if !snappyDecodedLenAllowed(int64(decodedLen), int64(len(compressed))) {
 		http.Error(w, "snappy decoded block is too large", http.StatusRequestEntityTooLarge)
 		return
 	}
