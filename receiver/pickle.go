@@ -40,6 +40,7 @@ func (rcv *Pickle) Stat(send func(metric string, value float64)) {
 }
 
 func (rcv *Pickle) HandleConnection(conn net.Conn) {
+	senderCtx := rcv.senderCtx()
 	defer func() {
 		if r := recover(); r != nil {
 			rcv.logger.Error("panic recovered", zap.String("traceback", fmt.Sprint(r)))
@@ -79,7 +80,15 @@ func (rcv *Pickle) HandleConnection(conn net.Conn) {
 			return
 		}
 
-		rcv.parseChan <- data
+		// The hand-off is cancellable: at Stop the parse goroutines exit on
+		// the same context, and a sender parked here must return for Stop to
+		// complete. The data buffer has no pool to return to, so the cancel
+		// path just drops it.
+		select {
+		case rcv.parseChan <- data:
+		case <-senderCtx.Done():
+			return
+		}
 	}
 }
 
