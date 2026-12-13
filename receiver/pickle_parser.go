@@ -8,6 +8,7 @@ import (
 	"github.com/lomik/carbon-clickhouse/helper/RowBinary"
 	"github.com/lomik/carbon-clickhouse/helper/tags"
 	pickle "github.com/lomik/graphite-pickle"
+	"go.uber.org/zap"
 )
 
 func (base *Base) PickleParser(ctx context.Context, in chan []byte) {
@@ -77,6 +78,9 @@ func (base *Base) PickleParseBytes(ctx context.Context, b []byte, now uint32) {
 		metricCount++
 	})
 	if err != nil {
+		// the decode error names the cap (stack/memo/opcodes) or the
+		// corruption; a dropped message must not be silent
+		base.logger.Error("pickle decode failed", zap.Error(err))
 		fail()
 	}
 
