@@ -15,12 +15,19 @@ All local changes to `vendor/github.com/lomik/og-rek/ogorek.go`, in one patch:
   most `binStringGrowChunk` of it (security audit finding
   `vendor/lomik/og-rek:loadBinString-unbounded-grow-from-inner-length`).
 - Caps the decoder's per-message working set at `MaxStackDepth` (1<<16 items),
-  `MaxMemoEntries` (1<<20 entries, ~21 MiB of dense legitimate payload) and
-  `MaxOpsPerMessage` (1<<22 opcodes),
+  `MaxMemoEntries` (1<<23 entries) and `MaxOpsPerMessage` (5<<22 opcodes),
   checked in the `Decode` loop, so a run of one-byte NONE/MEMOIZE opcodes inside
   a legal 64 MiB frame can no longer build a multi-GiB stack or memo (security
   audit finding
   `vendor/lomik/og-rek:decoder-push/memoize-unbounded-amplification-within-frame-cap`).
+  The memo cap and opcode cap are sized so every legitimate graphite pickle up
+  to the full 64 MiB frame still decodes (a real point costs ~8 opcodes and ~3
+  memo entries).
+- Replaces the string-keyed memo map (a fresh `strconv.Itoa` key per entry,
+  ~90 bytes an entry) by `memoTable`: a slice for the dense MEMOIZE/BINPUT case
+  (16 bytes an entry) with map fallbacks, keeping PUT/GET/BINPUT/BINGET/
+  LONG_BINPUT/LONG_BINGET key semantics exactly. That is what makes the high
+  memo cap affordable.
 
 To regenerate after editing the vendored file (305e6ad is the pristine
 upstream blob of the file, as of the vendored version):
