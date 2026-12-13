@@ -38,8 +38,21 @@ type fakeClickHouse struct {
 	inserts atomic.Int64
 	pings   atomic.Int64
 
+	// failInserts is the transient-failure seam: it counts down the next n
+	// INSERTs, which fail with a 500 while /ping keeps answering 200.
+	failInserts atomic.Int64
+
 	mu      sync.Mutex
 	records []insertRecord
+}
+
+// failInsert reports whether this INSERT attempt must fail and counts it down.
+func (f *fakeClickHouse) failInsert() bool {
+	if f.failInserts.Load() <= 0 {
+		return false
+	}
+	f.failInserts.Add(-1)
+	return true
 }
 
 func (f *fakeClickHouse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +77,7 @@ func (f *fakeClickHouse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 
 	f.inserts.Add(1)
-	if !f.up.Load() {
+	if !f.up.Load() || f.failInsert() {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = io.WriteString(w, "download is overloaded")
 		return
