@@ -474,7 +474,11 @@ func TestHTTPInflightCap(t *testing.T) {
 // on 32-bit builds, refusing a legitimate payload with 413. The helper takes
 // int64, so the inputs are exercised the same way on every platform.
 func TestSnappyDecodedLenNoOverflow(t *testing.T) {
-	compressedLen, decodedLen := int64(67108857), int64(67108848)
+	// compressedLen sits just below maxHTTPBodySize so 32*compressedLen plus
+	// the overhead wraps int32; decodedLen is the largest declaration the
+	// absolute cap accepts (maxSnappyDecodedSize minus its overhead).
+	compressedLen := int64(67108857)
+	decodedLen := int64(maxSnappyDecodedSize - maxSnappyDecodedOverhead)
 	wrapped := int32(compressedLen) * maxSnappyExpansion
 	wrapped += maxSnappyDecodedOverhead
 	if wrapped >= 0 {
