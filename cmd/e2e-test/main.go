@@ -149,7 +149,10 @@ func main() {
 		)
 		if clickhouseStart(&ch, logger) {
 			time.Sleep(100 * time.Millisecond)
-			for i := 200; i < 3000; i += 200 {
+			// back off up to ~60s: a new ClickHouse version can take
+			// longer than 20s to serve its first request, and a short
+			// budget fails the suite right before it becomes alive
+			for i := 200; i < 5000; i += 200 {
 				if ch.Alive() {
 					break
 				}

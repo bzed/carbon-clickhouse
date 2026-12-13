@@ -1,0 +1,17 @@
+Origin: carbon-clickhouse
+Label: carbon-clickhouse
+Codename: stable
+Suite: stable
+Architectures: amd64 arm64
+Components: main
+Description: carbon-clickhouse releases
+SignWith: yes
+
+Origin: carbon-clickhouse
+Label: carbon-clickhouse
+Codename: autobuilds
+Suite: autobuilds
+Architectures: amd64 arm64
+Components: main
+Description: carbon-clickhouse builds of master
+SignWith: yes

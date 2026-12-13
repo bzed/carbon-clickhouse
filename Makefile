@@ -59,34 +59,6 @@ nfpm-rpm: gox-build
 nfpm-build-%: nfpm.yaml
 	NAME=$(NAME) DESCRIPTION=$(DESCRIPTION) ARCH=$(ARCH) VERSION_STRING=$(VERSION) nfpm package --packager $*
 
-.ONESHELL:
-RPM_VERSION:=$(subst -,_,$(VERSION))
-packagecloud-push-rpm: $(wildcard $(NAME)-$(RPM_VERSION)-1.*.rpm)
-	for pkg in $^; do
-		package_cloud push $(REPO)/el/8 $${pkg} || true
-		package_cloud push $(REPO)/el/9 $${pkg} || true
-		package_cloud push $(REPO)/el/10 $${pkg} || true
-	done
-
-.ONESHELL:
-packagecloud-push-deb: $(wildcard $(NAME)_$(VERSION)_*.deb)
-	for pkg in $^; do
-		package_cloud push $(REPO)/ubuntu/jammy    $${pkg} || true
-		package_cloud push $(REPO)/ubuntu/noble    $${pkg} || true
-		package_cloud push $(REPO)/debian/bookworm $${pkg} || true
-		package_cloud push $(REPO)/debian/trixie   $${pkg} || true
-	done
-
-packagecloud-push:
-	@$(MAKE) packagecloud-push-rpm
-	@$(MAKE) packagecloud-push-deb
-
-packagecloud-autobuilds:
-	$(MAKE) packagecloud-push REPO=go-graphite/autobuilds
-
-packagecloud-stable:
-	$(MAKE) packagecloud-push REPO=go-graphite/stable
-
 sum-files: | sha256sum md5sum
 
 md5sum:

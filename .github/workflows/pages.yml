@@ -1,0 +1,109 @@
+name: Pages
+
+on:
+  # After CI has passed on master: the apt repository publishes the packages
+  # that CI run built (suite autobuilds). A release publishes suite stable
+  # from its assets. The workflow always rebuilds both suites from GitHub
+  # truth, so any trigger yields the same site.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never cancel a publish: the site is replaced wholesale, a half-finished
+# deploy must not be replaced by another one.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and publish the site
+    # Fork protection: a pull request from a fork whose branch is named
+    # master must not reach the signing key.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_branch == 'master')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # download the packages artifact of the CI run
+      pages: write
+      id-token: write
+    # In a trixie container, like dayz-server-operator and runakefli: apt on
+    # the hosted Ubuntu runner hangs; the tools match the packages' target.
+    container:
+      image: debian:trixie
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install git and repository tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates gh reprepro gnupg
+
+      # Always from master, never from the commit that triggered this run: the
+      # scripts that handle the signing key must be the reviewed ones.
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+
+      - name: Collect the packages of both suites
+        run: |
+          set -eu
+          mkdir stable autobuilds
+          # stable: the .deb files of the latest release (no release yet is fine)
+          gh release download --pattern 'carbon-clickhouse_*.deb' --dir stable ||
+            echo "::warning title=No release packages::no release with .deb files yet; the stable suite is empty"
+          # autobuilds: the packages artifact of the CI run that just passed,
+          # or of the latest successful CI run on master for other triggers
+          run_id='${{ github.event.workflow_run.id }}'
+          if [ -z "$run_id" ]; then
+            run_id=$(gh run list --workflow ci.yml --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          fi
+          if [ -n "$run_id" ]; then
+            gh run download "$run_id" --name packages --pattern '*.deb' --dir autobuilds ||
+              echo "::warning title=No autobuild packages::the packages artifact of CI run $run_id is gone; the autobuilds suite is empty until the next push to master"
+          else
+            echo "::warning title=No CI run::no successful CI run on master yet; the autobuilds suite is empty"
+          fi
+
+      - name: Build and sign the apt repository
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          set -eu
+          [ -n "$APT_GPG_PRIVATE_KEY" ] || { echo "secret APT_GPG_PRIVATE_KEY is not set" >&2; exit 1; }
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --quiet --import
+          scripts/build-apt-repo.sh apt-repo stable=stable autobuilds=autobuilds
+          # the key the repository is signed with must be the published one
+          gpg --armor --export | diff - apt/carbon-clickhouse-archive-keyring.asc
+          rm -rf "$GNUPGHOME"
+
+      - name: Assemble the site
+        run: |
+          set -eu
+          mkdir site
+          cp pages/index.html site/
+          cp -r apt-repo site/apt
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - uses: actions/deploy-pages@v5

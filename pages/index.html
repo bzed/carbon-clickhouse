@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Installing carbon-clickhouse</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font: 1rem/1.6 system-ui, sans-serif;
+      margin: 0 auto;
+      max-width: 46rem;
+      padding: 1.5rem 1rem 3rem;
+    }
+    pre {
+      background: Canvas;
+      border: 1px solid CanvasText;
+      border-radius: .4rem;
+      overflow-x: auto;
+      padding: .8rem 1rem;
+    }
+    @media (prefers-color-scheme: dark) {
+      pre { background: rgba(127, 127, 127, .1); }
+    }
+    code { font: .9rem/1.5 ui-monospace, monospace; }
+    figcaption { font-weight: bold; margin: 1.5rem 0 .4rem; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>carbon-clickhouse</h1>
+  <p>
+    Graphite metrics receiver with ClickHouse as storage —
+    <a href="https://github.com/bzed/carbon-clickhouse">bzed/carbon-clickhouse</a>,
+    a fork of <a href="https://github.com/lomik/carbon-clickhouse">lomik/carbon-clickhouse</a>.
+    Binary packages for Debian, Ubuntu and RPM distributions are attached to the
+    <a href="https://github.com/bzed/carbon-clickhouse/releases">releases</a>;
+    the apt repository below also carries builds of the <code>master</code> branch.
+  </p>
+
+  <h2>Debian and Ubuntu (apt)</h2>
+  <p>Run as root:</p>
+
+  <figure>
+    <figcaption id="install-caption">Install the repository and the package:</figcaption>
+    <pre role="region" aria-labelledby="install-caption" tabindex="0"><code>install -d /etc/apt/keyrings
+curl -fsSLo /etc/apt/keyrings/carbon-clickhouse-archive-keyring.asc \
+  https://bzed.github.io/carbon-clickhouse/apt/carbon-clickhouse-archive-keyring.asc
+cat &gt;/etc/apt/sources.list.d/carbon-clickhouse.sources &lt;&lt;'EOF'
+Types: deb
+URIs: https://bzed.github.io/carbon-clickhouse/apt
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/carbon-clickhouse-archive-keyring.asc
+EOF
+apt-get update
+apt-get install carbon-clickhouse</code></pre>
+  </figure>
+
+  <p>
+    For builds of the <code>master</code> branch, set <code>Suites: autobuilds</code>
+    in the sources entry instead of <code>stable</code>.
+  </p>
+
+  <p>Check the installed version and the shipped configuration:</p>
+
+  <figure>
+    <figcaption id="verify-caption">Verify:</figcaption>
+    <pre role="region" aria-labelledby="verify-caption" tabindex="0"><code>carbon-clickhouse -version
+carbon-clickhouse -check-config -config /etc/carbon-clickhouse/carbon-clickhouse.conf</code></pre>
+  </figure>
+
+  <h2>RPM distributions</h2>
+  <p>
+    Download the <code>.rpm</code> for your architecture from the latest
+    <a href="https://github.com/bzed/carbon-clickhouse/releases">release</a>
+    and install it with <code>dnf install ./carbon-clickhouse-*.rpm</code>.
+  </p>
+
+  <h2>Docker</h2>
+  <p>
+    Multi-arch images are published on every merge to <code>master</code>:
+    <a href="https://github.com/bzed/carbon-clickhouse/pkgs/container/carbon-clickhouse">ghcr.io/bzed/carbon-clickhouse</a>.
+  </p>
+</main>
+
+<footer>
+  <p><a href="https://github.com/bzed/carbon-clickhouse">Source and issues on GitHub</a></p>
+</footer>
+</body>
+</html>
