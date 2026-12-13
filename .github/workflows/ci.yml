@@ -34,6 +34,10 @@ jobs:
           go mod verify
           go mod tidy -diff
           go mod vendor
+          # og-rek carries a recorded security patch (BINSTRING allocation cap,
+          # see patches/og-rek-bincap.patch): re-apply it before the diff gate
+          # so the vendored tree must equal upstream + the recorded patch.
+          git apply patches/og-rek-bincap.patch
           git diff --exit-code -- vendor go.mod go.sum
 
       - name: golangci-lint
